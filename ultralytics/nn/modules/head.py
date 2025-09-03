@@ -341,6 +341,47 @@ class OBB(Detect):
         return dist2rbox(bboxes, self.angle, anchors, dim=1)
 
 
+class Det3D(Detect):
+    """
+    YOLO Det3D detection head for 3D bounding box detection models.
+
+    This class extends the Detect head to include oriented bounding box prediction with rotation angles.
+
+    Attributes:
+        cv4 (nn.ModuleList): Convolution layers for 3bbox parameters prediction.
+
+    Methods:
+        forward: Concatenate and return predicted bounding boxes and class probabilities.
+    """
+
+    def __init__(self, nc: int = 80, ch: tuple = ()):
+        """
+        Initialize Det3D with number of classes `nc` and layer channels `ch`.
+
+        Args:
+            nc (int): Number of classes.
+            ch (tuple): Tuple of channel sizes from backbone feature maps.
+        """
+        super().__init__(nc, ch)
+
+        self.n_bbox_params = 7  # cx, cy, cz, w, l, h, theta
+        c4 = max(ch[0] // 4, self.n_bbox_params)
+        self.cv4 = nn.ModuleList(
+            nn.Sequential(Conv(x, c4, 3), Conv(c4, c4, 3), nn.Conv2d(c4, self.n_bbox_params, 1)) for x in ch)
+
+    def forward(self, x: list[torch.Tensor]) -> torch.Tensor:
+        """Concatenate and return predicted bounding boxes and class probabilities."""
+        bs = x[0].shape[0]  # batch size
+
+        bbox_params = torch.cat([self.cv4[i](x[i]).view(bs, self.n_bbox_params, -1) for i in range(self.nl)], 2)  # 3D bbox params
+        x = Detect.forward(self, x)
+        if self.training:
+            return x, bbox_params
+        return (
+            torch.cat([x, bbox_params], 1) if self.export else
+            (torch.cat([x[0], bbox_params], 1), (x[1], bbox_params)))
+
+
 class Pose(Detect):
     """
     YOLO Pose head for keypoints models.

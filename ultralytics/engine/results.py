@@ -205,6 +205,7 @@ class Results(SimpleClass, DataExportMixin):
         probs (Probs | None): Classification probabilities.
         keypoints (Keypoints | None): Detected keypoints.
         obb (OBB | None): Oriented bounding boxes.
+        boxes3d (Boxes3D | None): 3D bounding boxes.
         speed (dict): Dictionary containing inference speed information.
         names (dict): Dictionary mapping class indices to class names.
         path (str): Path to the input image file.
@@ -247,6 +248,7 @@ class Results(SimpleClass, DataExportMixin):
         probs: torch.Tensor | None = None,
         keypoints: torch.Tensor | None = None,
         obb: torch.Tensor | None = None,
+        boxes3d: torch.Tensor | None = None,
         speed: dict[str, float] | None = None,
     ) -> None:
         """
@@ -261,6 +263,7 @@ class Results(SimpleClass, DataExportMixin):
             probs (torch.Tensor | None): A 1D tensor of probabilities of each class for classification task.
             keypoints (torch.Tensor | None): A 2D tensor of keypoint coordinates for each detection.
             obb (torch.Tensor | None): A 2D tensor of oriented bounding box coordinates for each detection.
+            boxes3d (torch.Tensor | None): A 2D tensor of 3D bounding box coordinates for each detection.
             speed (Dict | None): A dictionary containing preprocess, inference, and postprocess speeds (ms/image).
 
         Examples:
@@ -283,11 +286,12 @@ class Results(SimpleClass, DataExportMixin):
         self.probs = Probs(probs) if probs is not None else None
         self.keypoints = Keypoints(keypoints, self.orig_shape) if keypoints is not None else None
         self.obb = OBB(obb, self.orig_shape) if obb is not None else None
+        self.boxes3d = Boxes3D(boxes3d, self.orig_shape) if boxes3d is not None else None
         self.speed = speed if speed is not None else {"preprocess": None, "inference": None, "postprocess": None}
         self.names = names
         self.path = path
         self.save_dir = None
-        self._keys = "boxes", "masks", "probs", "keypoints", "obb"
+        self._keys = "boxes", "masks", "probs", "keypoints", "obb", "boxes3d"
 
     def __getitem__(self, idx):
         """
@@ -330,6 +334,7 @@ class Results(SimpleClass, DataExportMixin):
         masks: torch.Tensor | None = None,
         probs: torch.Tensor | None = None,
         obb: torch.Tensor | None = None,
+        boxes3d: torch.Tensor | None = None,
         keypoints: torch.Tensor | None = None,
     ):
         """
@@ -344,6 +349,7 @@ class Results(SimpleClass, DataExportMixin):
             masks (torch.Tensor | None): A tensor of shape (N, H, W) containing segmentation masks.
             probs (torch.Tensor | None): A tensor of shape (num_classes,) containing class probabilities.
             obb (torch.Tensor | None): A tensor of shape (N, 5) containing oriented bounding box coordinates.
+            boxes3d (torch.Tensor | None): A tensor of shape (N, 7) containing 3D bounding box coordinates.
             keypoints (torch.Tensor | None): A tensor of shape (N, 17, 3) containing keypoints.
 
         Examples:
@@ -359,6 +365,8 @@ class Results(SimpleClass, DataExportMixin):
             self.probs = probs
         if obb is not None:
             self.obb = OBB(obb, self.orig_shape)
+        if boxes3d is not None:
+            self.boxes3d = Boxes3D(boxes3d, self.orig_shape)
         if keypoints is not None:
             self.keypoints = Keypoints(keypoints, self.orig_shape)
 
@@ -485,6 +493,7 @@ class Results(SimpleClass, DataExportMixin):
         kpt_line: bool = True,
         labels: bool = True,
         boxes: bool = True,
+        boxes3d: bool = True,
         masks: bool = True,
         probs: bool = True,
         show: bool = False,
@@ -532,6 +541,7 @@ class Results(SimpleClass, DataExportMixin):
         names = self.names
         is_obb = self.obb is not None
         pred_boxes, show_boxes = self.obb if is_obb else self.boxes, boxes
+        pred_boxes3d, show_boxes3d = self.boxes3d, boxes3d
         pred_masks, show_masks = self.masks, masks
         pred_probs, show_probs = self.probs, probs
         annotator = Annotator(
@@ -564,6 +574,7 @@ class Results(SimpleClass, DataExportMixin):
             annotator.masks(pred_masks.data, colors=[colors(x, True) for x in idx], im_gpu=im_gpu)
 
         # Plot Detect results
+        # TODO: Add plotting for 3D boxes
         if pred_boxes is not None and show_boxes:
             for i, d in enumerate(reversed(pred_boxes)):
                 c, d_conf, id = int(d.cls), float(d.conf) if conf else None, int(d.id.item()) if d.is_track else None
@@ -721,6 +732,7 @@ class Results(SimpleClass, DataExportMixin):
         """
         is_obb = self.obb is not None
         boxes = self.obb if is_obb else self.boxes
+        boxes3d = self.boxes3d
         masks = self.masks
         probs = self.probs
         kpts = self.keypoints
@@ -729,7 +741,7 @@ class Results(SimpleClass, DataExportMixin):
             # Classify
             [texts.append(f"{probs.data[j]:.2f} {self.names[j]}") for j in probs.top5]
         elif boxes:
-            # Detect/segment/pose
+            # Detect/segment/pose/detect3d
             for j, d in enumerate(boxes):
                 c, conf, id = int(d.cls), float(d.conf), int(d.id.item()) if d.is_track else None
                 line = (c, *(d.xyxyxyxyn.view(-1) if is_obb else d.xywhn.view(-1)))
@@ -739,6 +751,9 @@ class Results(SimpleClass, DataExportMixin):
                 if kpts is not None:
                     kpt = torch.cat((kpts[j].xyn, kpts[j].conf[..., None]), 2) if kpts[j].has_visible else kpts[j].xyn
                     line += (*kpt.reshape(-1).tolist(),)
+                if boxes3d:
+                    box3d = boxes3d[j].xyzwlhr.view(-1)  # (x, y, z, w, l, h, theta)
+                    line += (*box3d.tolist(),)
                 line += (conf,) * save_conf + (() if id is None else (id,))
                 texts.append(("%g " * len(line)).rstrip() % line)
 
@@ -846,6 +861,17 @@ class Results(SimpleClass, DataExportMixin):
                     "x": (x / w).numpy().round(decimals).tolist(),  # decimals named argument required
                     "y": (y / h).numpy().round(decimals).tolist(),
                     "visible": visible.numpy().round(decimals).tolist(),
+                }
+            if self.boxes3d is not None:
+                x, y, z, w3d, l3d, h3d, theta = self.boxes3d[i].data[0].cpu().unbind(dim=0)
+                result["box3d"] = {
+                    "x": round((x / w).item(), decimals),
+                    "y": round((y / h).item(), decimals),
+                    "z": round(z.item(), decimals),
+                    "width": round(w3d.item(), decimals),
+                    "length": round(l3d.item(), decimals),
+                    "height": round(h3d.item(), decimals),
+                    "theta": round(theta.item(), decimals),
                 }
             results.append(result)
 
@@ -1654,3 +1680,170 @@ class OBB(BaseTensor):
             if isinstance(x, torch.Tensor)
             else np.stack([x.min(1), y.min(1), x.max(1), y.max(1)], -1)
         )
+
+class Boxes3D(BaseTensor):
+    """
+    A class for managing and manipulating detection boxes.
+
+    This class provides comprehensive functionality for handling detection boxes, including their coordinates,
+    confidence scores, class labels, and optional tracking IDs. It supports various box formats and offers
+    methods for easy manipulation and conversion between different coordinate systems.
+
+    Attributes:
+        data (torch.Tensor | np.ndarray): The raw tensor containing detection boxes and associated data.
+        orig_shape (Tuple[int, int]): The original image dimensions (height, width).
+        is_track (bool): Indicates whether tracking IDs are included in the box data.
+        cxcyczwlht (torch.Tensor | np.ndarray): Boxes in [x_center, y_center, z_center, width, length, height, theta] format.
+        cxcycz (torch.Tensor | np.ndarray): Bounding box centers in [x_center, y_center, z_center] format.
+        conf (torch.Tensor | np.ndarray): Confidence scores for each detection box.
+        cls (torch.Tensor | np.ndarray): Class IDs for each detection box.
+        id (torch.Tensor | np.ndarray | None): Tracking IDs for each detection box, if available.
+
+    Methods:
+        cpu: Return a copy of the object with all tensors on CPU memory.
+        numpy: Return a copy of the object with all tensors as numpy arrays.
+        cuda: Return a copy of the object with all tensors on GPU memory.
+        to: Return a copy of the object with tensors on specified device and dtype.
+
+    """
+
+    def __init__(self, boxes3d: torch.Tensor | np.ndarray, orig_shape: tuple[int, int]) -> None:
+        """
+        Initialize the Boxes class with detection box data and the original image shape.
+
+        This class manages detection boxes, providing easy access and manipulation of box coordinates,
+        confidence scores, class identifiers, and optional tracking IDs. It supports multiple formats
+        for box coordinates, including both absolute and normalized forms.
+
+        Args:
+            boxes (torch.Tensor | np.ndarray): A tensor or numpy array with detection boxes of shape
+                (num_boxes, 13) or (num_boxes, 14). Columns should contain
+                [x1, y1, x2, y2, confidence, class, (optional) track_id].
+            orig_shape (Tuple[int, int]): The original image shape as (height, width). Used for normalization.
+
+        Attributes:
+            data (torch.Tensor): The raw tensor containing detection boxes and their associated data.
+            orig_shape (Tuple[int, int]): The original image size, used for normalization.
+            is_track (bool): Indicates whether tracking IDs are included in the box data.
+        """
+        if boxes3d.ndim == 1:
+            boxes3d = boxes3d[None, :]
+        n = boxes3d.shape[-1]
+        # x1, y1, x2, y2
+        # cx, cy, cz, w, l, h, yaw, track_id, conf, cls
+        assert n in {13, 14}, f"expected 13 or 14 values but got {n}"
+        super().__init__(boxes3d, orig_shape)
+        self.is_track = n == 14
+        self.orig_shape = orig_shape
+
+    @property
+    def cxcyczwlht(self) -> torch.Tensor | np.ndarray:
+        """
+        Return boxes in [x_center, y_center, z_center, width, length, height, theta] format.
+        Returns:
+            (torch.Tensor | np.ndarray): A tensor or numpy array containing the 3D bounding boxes with format
+                [x_center, y_center, z_center, width, length, height, theta]. The shape is (N, 7) where N is
+                the number of boxes.
+        """
+        return self.data[:, 5:12]
+
+    @property
+    def cxcycz(self) -> torch.Tensor | np.ndarray:
+        """
+        Return bounding box centers in [x_center, y_center, z_center] format.
+
+        Returns:
+            (torch.Tensor | np.ndarray): A tensor or numpy array of shape (n, 3) containing bounding box
+                coordinates in [cx, cy, cz] format, where n is the number of boxes.
+        """
+        return self.data[:, 5:8]
+
+    @property
+    def conf(self) -> torch.Tensor | np.ndarray:
+        """
+        Return the confidence scores for each detection box.
+
+        Returns:
+            (torch.Tensor | np.ndarray): A 1D tensor or array containing confidence scores for each detection,
+                with shape (N,) where N is the number of detections.
+        """
+        return self.data[:, -2]
+
+    @property
+    def cls(self) -> torch.Tensor | np.ndarray:
+        """
+        Return the class ID tensor representing category predictions for each bounding box.
+
+        Returns:
+            (torch.Tensor | np.ndarray): A tensor or numpy array containing the class IDs for each detection box.
+                The shape is (N,), where N is the number of boxes.
+        """
+        return self.data[:, -1]
+
+    @property
+    def id(self) -> torch.Tensor | np.ndarray | None:
+        """
+        Return the tracking IDs for each detection box if available.
+
+        Returns:
+            (torch.Tensor | None): A tensor containing tracking IDs for each box if tracking is enabled,
+                otherwise None. Shape is (N,) where N is the number of boxes.
+
+        Notes:
+            - This property is only available when tracking is enabled (i.e., when `is_track` is True).
+            - The tracking IDs are typically used to associate detections across multiple frames in video analysis.
+        """
+        return self.data[:, -3] if self.is_track else None
+
+    # TODO: Implement these if needed (also see `ops.*2*` functions)
+
+    # @property
+    # @lru_cache(maxsize=2)
+    # def xywh(self) -> torch.Tensor | np.ndarray:
+    #     """
+    #     Convert bounding boxes from [x1, y1, x2, y2] format to [x, y, width, height] format.
+
+    #     Returns:
+    #         (torch.Tensor | np.ndarray): Boxes in [x_center, y_center, width, height] format, where x_center,
+    #             y_center are the coordinates of the center point of the bounding box, width, height are the
+    #             dimensions of the bounding box and the shape of the returned tensor is (N, 4), where N is the
+    #             number of boxes.
+    #     """
+    #     return ops.xyxy2xywh(self.xyxy)
+
+    # @property
+    # @lru_cache(maxsize=2)
+    # def xyxyn(self) -> torch.Tensor | np.ndarray:
+    #     """
+    #     Return normalized bounding box coordinates relative to the original image size.
+
+    #     This property calculates and returns the bounding box coordinates in [x1, y1, x2, y2] format,
+    #     normalized to the range [0, 1] based on the original image dimensions.
+
+    #     Returns:
+    #         (torch.Tensor | np.ndarray): Normalized bounding box coordinates with shape (N, 4), where N is
+    #             the number of boxes. Each row contains [x1, y1, x2, y2] values normalized to [0, 1].
+    #     """
+    #     xyxy = self.xyxy.clone() if isinstance(self.xyxy, torch.Tensor) else np.copy(self.xyxy)
+    #     xyxy[..., [0, 2]] /= self.orig_shape[1]
+    #     xyxy[..., [1, 3]] /= self.orig_shape[0]
+    #     return xyxy
+
+    # @property
+    # @lru_cache(maxsize=2)
+    # def xywhn(self) -> torch.Tensor | np.ndarray:
+    #     """
+    #     Return normalized bounding boxes in [x, y, width, height] format.
+
+    #     This property calculates and returns the normalized bounding box coordinates in the format
+    #     [x_center, y_center, width, height], where all values are relative to the original image dimensions.
+
+    #     Returns:
+    #         (torch.Tensor | np.ndarray): Normalized bounding boxes with shape (N, 4), where N is the
+    #             number of boxes. Each row contains [x_center, y_center, width, height] values normalized
+    #             to [0, 1] based on the original image dimensions.
+    #     """
+    #     xywh = ops.xyxy2xywh(self.xyxy)
+    #     xywh[..., [0, 2]] /= self.orig_shape[1]
+    #     xywh[..., [1, 3]] /= self.orig_shape[0]
+    #     return xywh

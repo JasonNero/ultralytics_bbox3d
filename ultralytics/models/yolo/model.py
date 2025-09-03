@@ -12,6 +12,7 @@ from ultralytics.engine.model import Model
 from ultralytics.models import yolo
 from ultralytics.nn.tasks import (
     ClassificationModel,
+    Det3DModel,
     DetectionModel,
     OBBModel,
     PoseModel,
@@ -33,7 +34,7 @@ class YOLO(Model):
 
     Attributes:
         model: The loaded YOLO model instance.
-        task: The task type (detect, segment, classify, pose, obb).
+        task: The task type (detect, segment, classify, pose, obb, det3d).
         overrides: Configuration overrides for the model.
 
     Methods:
@@ -60,7 +61,7 @@ class YOLO(Model):
 
         Args:
             model (str | Path): Model name or path to model file, i.e. 'yolo11n.pt', 'yolo11n.yaml'.
-            task (str, optional): YOLO task specification, i.e. 'detect', 'segment', 'classify', 'pose', 'obb'.
+            task (str, optional): YOLO task specification, i.e. 'detect', 'segment', 'classify', 'pose', 'obb', 'det3d'.
                 Defaults to auto-detection based on model.
             verbose (bool): Display model info on load.
 
@@ -121,6 +122,12 @@ class YOLO(Model):
                 "trainer": yolo.obb.OBBTrainer,
                 "validator": yolo.obb.OBBValidator,
                 "predictor": yolo.obb.OBBPredictor,
+            },
+            "det3d": {
+                "model": Det3DModel,
+                "trainer": yolo.det3d.Det3DTrainer,
+                "validator": yolo.det3d.Det3DValidator,
+                "predictor": yolo.det3d.Det3DPredictor,
             },
         }
 

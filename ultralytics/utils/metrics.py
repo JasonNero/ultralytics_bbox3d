@@ -1590,3 +1590,140 @@ class OBBMetrics(DetMetrics):
         DetMetrics.__init__(self, names)
         # TODO: probably remove task as well
         self.task = "obb"
+
+
+class Det3DMetrics(DetMetrics):
+    """
+    Calculate and aggregate detection and BBox3D metrics over a given set of classes.
+
+    Attributes:
+        names (Dict[int, str]): Dictionary of class names.
+        box (Metric): An instance of the Metric class for storing detection results.
+        d3d (Metric): An instance of the Metric class to calculate 3d bbox metrics.
+        speed (Dict[str, float]): A dictionary for storing execution times of different parts of the detection process.
+        task (str): The task type, set to 'det3d'.
+        stats (Dict[str, List]): A dictionary containing lists for true positives, confidence scores, predicted classes, target classes, and target images.
+        nt_per_class: Number of targets per class.
+        nt_per_image: Number of targets per image.
+
+    Methods:
+        process: Process the detection and segmentation metrics over the given set of predictions.
+        keys: Return a list of keys for accessing metrics.
+        mean_results: Return the mean metrics for bounding box and segmentation results.
+        class_result: Return classification results for a specified class index.
+        maps: Return mAP scores for object detection and semantic segmentation models.
+        fitness: Return the fitness score for both segmentation and bounding box models.
+        curves: Return a list of curves for accessing specific metrics curves.
+        curves_results: Provide a list of computed performance metrics and statistics.
+        summary: Generate a summarized representation of per-class segmentation metrics as a list of dictionaries.
+    """
+
+    def __init__(self, names: dict[int, str] = {}) -> None:
+        """
+        Initialize a SegmentMetrics instance with a save directory, plot flag, and class names.
+
+        Args:
+            names (Dict[int, str], optional): Dictionary of class names.
+        """
+        DetMetrics.__init__(self, names)
+        self.det3d = Metric()
+        self.task = "det3d"
+        self.stats["tp_3d"] = []  # add additional stats for masks
+
+    def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
+        """
+        Process the detection and segmentation metrics over the given set of predictions.
+
+        Args:
+            save_dir (Path): Directory to save plots. Defaults to Path(".").
+            plot (bool): Whether to plot precision-recall curves. Defaults to False.
+            on_plot (callable, optional): Function to call after plots are generated. Defaults to None.
+
+        Returns:
+            (Dict[str, np.ndarray]): Dictionary containing concatenated statistics arrays.
+        """
+        stats = DetMetrics.process(self, save_dir, plot, on_plot=on_plot)  # process box stats
+        results_det3d = ap_per_class(
+            stats["tp_3d"],
+            stats["conf"],
+            stats["pred_cls"],
+            stats["target_cls"],
+            plot=plot,
+            on_plot=on_plot,
+            save_dir=save_dir,
+            names=self.names,
+            prefix="Mask",
+        )[2:]
+        self.det3d.nc = len(self.names)
+        self.det3d.update(results_det3d)
+        return stats
+
+    @property
+    def keys(self) -> list[str]:
+        """Return a list of keys for accessing metrics."""
+        return DetMetrics.keys.fget(self) + [
+            "metrics/precision(M)",
+            "metrics/recall(M)",
+            "metrics/mAP50(M)",
+            "metrics/mAP50-95(M)",
+        ]
+
+    def mean_results(self) -> list[float]:
+        """Return the mean metrics for bounding box and segmentation results."""
+        return DetMetrics.mean_results(self) + self.det3d.mean_results()
+
+    def class_result(self, i: int) -> list[float]:
+        """Return classification results for a specified class index."""
+        return DetMetrics.class_result(self, i) + self.det3d.class_result(i)
+
+    @property
+    def maps(self) -> np.ndarray:
+        """Return mAP scores for object detection and semantic segmentation models."""
+        return DetMetrics.maps.fget(self) + self.det3d.maps
+
+    @property
+    def fitness(self) -> float:
+        """Return the fitness score for both segmentation and bounding box models."""
+        return self.det3d.fitness() + DetMetrics.fitness.fget(self)
+
+    @property
+    def curves(self) -> list[str]:
+        """Return a list of curves for accessing specific metrics curves."""
+        return DetMetrics.curves.fget(self) + [
+            "Precision-Recall(M)",
+            "F1-Confidence(M)",
+            "Precision-Confidence(M)",
+            "Recall-Confidence(M)",
+        ]
+
+    @property
+    def curves_results(self) -> list[list]:
+        """Return a list of computed performance metrics and statistics."""
+        return DetMetrics.curves_results.fget(self) + self.det3d.curves_results
+
+    def summary(self, normalize: bool = True, decimals: int = 5) -> list[dict[str, Any]]:
+        """
+        Generate a summarized representation of per-class 3d bbox metrics as a list of dictionaries. Includes both
+        box and mask scalar metrics (mAP, mAP50, mAP75) alongside precision, recall, and F1-score for each class.
+
+        Args:
+            normalize (bool): For BBox3D metrics, everything is normalized  by default [0-1].
+            decimals (int): Number of decimal places to round the metrics values to.
+
+        Returns:
+            (List[Dict[str, Any]]): A list of dictionaries, each representing one class with corresponding metric values.
+
+        Examples:
+            >>> results = model.val(data="coco8-det3d.yaml")
+            >>> det3d_summary = results.summary(decimals=4)
+            >>> print(det3d_summary)
+        """
+        per_class = {
+            "Det3D-P": self.det3d.p,
+            "Det3D-R": self.det3d.r,
+            "Det3D-F1": self.det3d.f1,
+        }
+        summary = DetMetrics.summary(self, normalize, decimals)  # get box summary
+        for i, s in enumerate(summary):
+            s.update({**{k: round(v[i], decimals) for k, v in per_class.items()}})
+        return summary
